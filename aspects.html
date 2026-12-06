@@ -8,7 +8,7 @@
 <!--
   İnme Vaka Seçici — ASPECTS / PC-ASPECTS dokunmatik haritası (Telegram mini uygulaması).
   Hasta verisi YOK: bot yalnız bölge kodlarını ve tarafı adresin # kısmında gönderir (sunucuya gitmez),
-  seçim Telegram.WebApp.sendData ile bota döner. Şematik çizimdir; anatomik atlas değildir.
+  seçim Telegram.WebApp.sendData ile bota döner. Arka plan anonim örnek DWI (img/); sınırlar yaklaşık.
   Adres parametreleri: #t=a|p &s=C,L (işaretli) &dg=M6 (değerlendirilemedi) &taraf=sol|sag &m=v|k
 -->
 <style>
@@ -32,15 +32,13 @@
   .kesit { padding: 4px 8px 0; }
   .kesit h2 { font-size: 13px; font-weight: 600; color: var(--ipucu); margin: 8px 4px 2px; }
   svg { width: 100%; height: auto; display: block; touch-action: manipulation; }
-  .beyin { fill: #2b2b2b; stroke: #555; stroke-width: 1.5; }
-  .yapi { fill: #1a1a1a; stroke: #444; stroke-width: 1; }
-  .gri { fill: #3a3a3a; stroke: #4a4a4a; stroke-width: 1; }
-  .bolge { fill: #4b4b4b; stroke: #9a9a9a; stroke-width: 1.2; cursor: pointer; transition: fill .12s; }
-  .bolge.on { fill: rgba(225, 38, 38, .82); stroke: #ff8a8a; }
-  .bolge.dg { stroke-dasharray: 4 3; stroke: #e0b84a; }
-  .etiket { fill: #f2f2f2; font-size: 11px; font-weight: 700; text-anchor: middle; dominant-baseline: middle;
-            pointer-events: none; }
-  .yon { fill: var(--ipucu); font-size: 11px; text-anchor: middle; }
+  .bolge { fill: rgba(255, 255, 255, .03); stroke: rgba(90, 200, 255, .85); stroke-width: 1.6; cursor: pointer;
+           transition: fill .12s; }
+  .bolge.on { fill: rgba(235, 30, 30, .5); stroke: #ff6b6b; stroke-width: 2.2; }
+  .bolge.dg { stroke-dasharray: 6 4; stroke: #e0b84a; }
+  .etiket { fill: #fff; font-weight: 700; text-anchor: middle; dominant-baseline: middle;
+            pointer-events: none; paint-order: stroke; stroke: rgba(0, 0, 0, .85); stroke-width: .2em; }
+  .yon { fill: #ddd; text-anchor: middle; }
   .not { color: var(--ipucu); font-size: 12px; padding: 6px 14px 90px; line-height: 1.45; }
   #yedek { display: none; margin: 10px 12px; width: calc(100% - 24px); padding: 12px; border: 0; border-radius: 10px;
            background: var(--buton); color: var(--buton-yazi); font-size: 16px; }
@@ -59,7 +57,7 @@
 <div id="kesitler"></div>
 <button id="yedek">Tamam</button>
 <div class="not">
-  Radyolojik yön: hastanın solu görüntünün sağında. Şematik çizimdir. Kesikli sarı çerçeve: görüntüden
+  Radyolojik yön: hastanın solu görüntünün sağında. Arka plan örnek bir normal DWI kesitidir; bölge sınırları yaklaşıktır. Kesikli sarı çerçeve: görüntüden
   değerlendirilemeyen bölge. <button id="sifirla">Sıfırla</button>
 </div>
 <script>
@@ -92,114 +90,100 @@
     if (ebeveyn) ebeveyn.appendChild(e);
     return e;
   }
-  // ---------- geometri (görüntünün SAĞ yarısı = hastanın SOLU için tanımlı; sağ hemisfer seçilirse aynalanır)
-  function X(x) { return TUR === "a" && taraf === "sag" ? 300 - x : x; }
+  // ---------- geometri: koordinatlar gerçek DWI kesitlerinin piksel düzleminde (img/*.jpg).
+  // Lateral bölgeler görüntünün SAĞ yarısı (= hastanın SOLU) için çizildi; sağ hemisferde orta hatta göre aynalanır.
+  var ayna = 0;                                          // 0: aynalama yok; değilse orta hattın x'i
+  function X(x) { return ayna ? 2 * ayna - x : x; }
   function nok(l) { return l.map(function (q) { return X(q[0]).toFixed(1) + "," + q[1].toFixed(1); }).join(" "); }
-  function dilim(cx, cy, rx, ry, oran, a1, a2) {           // elips halka dilimi (derece; -90 = ön)
-    var d = [], i, t, n = 14;
-    for (i = 0; i <= n; i++) { t = (a1 + (a2 - a1) * i / n) * Math.PI / 180; d.push([cx + rx * Math.cos(t), cy + ry * Math.sin(t)]); }
-    for (i = n; i >= 0; i--) { t = (a1 + (a2 - a1) * i / n) * Math.PI / 180; d.push([cx + rx * oran * Math.cos(t), cy + ry * oran * Math.sin(t)]); }
-    return d;
-  }
   function merkez(l) {
     var x = 0, y = 0;
     l.forEach(function (q) { x += q[0]; y += q[1]; });
     return [x / l.length, y / l.length];
   }
-  function ortaElips(cx, cy, rx, ry, a1, a2, oran) {
-    var t = ((a1 + a2) / 2) * Math.PI / 180, r = (1 + oran) / 2;
-    return [cx + rx * r * Math.cos(t), cy + ry * r * Math.sin(t)];
-  }
-
   var bolgeler = {};   // kod → [svg öğesi]
   function bolge(svg, kod, sekil, etiket, etiketYer) {
-    var e;
-    if (sekil.elips) {
-      e = el("ellipse", { cx: X(sekil.elips[0]), cy: sekil.elips[1], rx: sekil.elips[2], ry: sekil.elips[3] }, svg);
-      etiketYer = etiketYer || [sekil.elips[0], sekil.elips[1]];
-    } else {
-      e = el("polygon", { points: nok(sekil) }, svg);
-      etiketYer = etiketYer || merkez(sekil);
-    }
-    e.setAttribute("class", "bolge");
+    var e = el("polygon", { points: nok(sekil), "class": "bolge" }, svg);
     e.dataset.kod = kod;
     e.addEventListener("click", function () { degistir(kod); });
     (bolgeler[kod] = bolgeler[kod] || []).push(e);
+    etiketYer = etiketYer || merkez(sekil);
     var t = el("text", { x: X(etiketYer[0]), y: etiketYer[1], "class": "etiket" }, svg);
     t.textContent = etiket || kod;
   }
-  function yonler(svg, y) {
-    el("text", { x: 22, y: y, "class": "yon" }, svg).textContent = "Sağ";
-    el("text", { x: 278, y: y, "class": "yon" }, svg).textContent = "Sol";
-  }
-
-  function kesitKutu(baslik, h, kutu) {
+  function kesitKutu(baslik, kutu, resim, w, h, yazi) {
     var d = document.createElement("div");
     d.className = "kesit";
     d.innerHTML = "<h2>" + baslik + "</h2>";
-    var svg = el("svg", { viewBox: kutu || ("0 0 300 " + h) });
+    var svg = el("svg", { viewBox: kutu, style: "font-size:" + (yazi || 20) + "px" });
+    el("rect", { x: -50, y: -50, width: w + 100, height: h + 100, fill: "#000" }, svg);
+    var im = el("image", { x: 0, y: 0, width: w, height: h, preserveAspectRatio: "none" }, svg);
+    im.setAttribute("href", "img/" + resim);
+    im.setAttributeNS("http://www.w3.org/1999/xlink", "xlink:href", "img/" + resim);
     d.appendChild(svg);
     document.getElementById("kesitler").appendChild(d);
     return svg;
   }
+  function yonler(svg, xs, xd, y) {                      // radyolojik: hastanın sağı görüntünün solunda
+    el("text", { x: xs, y: y, "class": "yon" }, svg).textContent = "Sağ";
+    el("text", { x: xd, y: y, "class": "yon" }, svg).textContent = "Sol";
+  }
+  function karsit(l, m) { return l.map(function (q) { return [2 * m - q[0], q[1]]; }); }
+
+  // gangliyonik kesit (dwi_gang.jpg 600×676, orta hat x=303)
+  var G = {
+    C:  [[328,224],[348,220],[356,240],[352,272],[340,292],[328,288],[325,252]],
+    IC: [[356,222],[372,224],[356,290],[392,370],[376,380],[336,298],[340,284]],
+    L:  [[372,224],[402,228],[428,262],[434,320],[424,362],[392,370],[356,290]],
+    I:  [[440,226],[460,232],[470,300],[462,370],[442,374],[449,300]],
+    M1: [[376,150],[432,96],[492,112],[516,170],[514,226],[460,232],[440,226],[402,226]],
+    M2: [[460,232],[514,226],[546,262],[564,320],[560,382],[442,378],[462,370],[470,300]],
+    M3: [[442,378],[560,382],[552,450],[520,506],[456,502],[414,440]],
+    T:  [[308,298],[336,298],[376,380],[372,402],[342,410],[310,384]],
+    O:  [[310,505],[410,492],[468,508],[526,540],[516,602],[462,640],[372,650],[312,640]]
+  };
+  // supragangliyonik kesit (dwi_supra.jpg 600×679, orta hat x=300)
+  var U = {
+    M4: [[392,96],[455,60],[512,110],[546,180],[556,250],[396,250]],
+    M5: [[396,250],[556,250],[568,330],[566,410],[396,410]],
+    M6: [[396,410],[566,410],[556,490],[520,560],[470,592],[410,562]]
+  };
+  // mezensefalon (dwi_mz.jpg 500×411, orta hat x=243); pons/serebellum (dwi_pons.jpg 500×452, orta hat x=237)
+  var MZ = [[195,150],[225,140],[243,155],[262,140],[292,150],[298,185],[280,225],[243,232],[205,225],[188,185]];
+  var PO = [[180,170],[237,150],[295,170],[305,215],[275,248],[237,245],[200,248],[170,215]];
+  var SB = [[245,295],[262,252],[300,250],[345,232],[395,240],[435,270],[440,330],[415,395],[340,430],[250,400]];
 
   function cizASPECTS() {
-    var cx = 150, cy = 170, rx = 118, ry = 150;
-    // gangliyonik düzey
-    var aynala = TUR === "a" && taraf === "sag";
-    var s = kesitKutu("Gangliyonik düzey — " + (aynala ? "sağ" : "sol") + " hemisfer büyütülmüş", 340,
-                      aynala ? "2 22 180 300" : "118 22 180 300");
-    el("ellipse", { cx: cx, cy: cy, rx: rx, ry: ry, "class": "beyin" }, s);
-    el("line", { x1: 150, y1: 22, x2: 150, y2: 318, stroke: "#555" }, s);
-    [155, 145].forEach(function (x) { el("ellipse", { cx: x, cy: 120, rx: 4, ry: 15, "class": "yapi" }, s); });   // ön boynuzlar
-    [165, 135].forEach(function (x) { el("ellipse", { cx: x, cy: 183, rx: 13, ry: 20, "class": "gri" }, s); });   // talamuslar
-    var karsi = function (l) { return l.map(function (q) { return [300 - q[0], q[1]]; }); };
-    var IC = [[178, 112], [190, 110], [194, 155], [190, 198], [180, 198], [183, 155]];
-    var L = [[194, 114], [208, 112], [216, 155], [211, 196], [197, 198], [199, 155]];
-    var I = [[216, 112], [224, 112], [230, 155], [226, 198], [218, 198], [222, 155]];
-    // karşı hemisfer (gri, yön için)
-    function griCiz(l) { el("polygon", { points: (aynala ? l : karsi(l)).map(function (q) { return q.join(","); }).join(" "), "class": "gri" }, s); }
-    [IC, L, I].forEach(griCiz);
-    el("ellipse", { cx: aynala ? 168 : 132, cy: 124, rx: 9, ry: 18, "class": "gri" }, s);
-    bolge(s, "C", { elips: [168, 124, 9, 18] });
-    bolge(s, "IC", IC, "IC", [186, 172]);
-    bolge(s, "L", L, "L", [205, 150]);
-    bolge(s, "I", I, "I", [224, 172]);
-    var o = 0.8;
-    [["M1", -72, -22], ["M2", -22, 22], ["M3", 22, 72]].forEach(function (m) {
-      bolge(s, m[0], dilim(cx, cy, rx, ry, o, m[1], m[2]), m[0], ortaElips(cx, cy, rx, ry, m[1], m[2], o));
+    var sag = taraf === "sag";
+    ayna = sag ? 303 : 0;
+    var s = kesitKutu("Gangliyonik düzey — " + (sag ? "sağ" : "sol") + " hemisfer büyütülmüş",
+                      sag ? "26 70 290 470" : "290 70 290 470", "dwi_gang.jpg", 600, 676, 13);
+    ["C", "IC", "L", "I", "M1", "M2", "M3"].forEach(function (k) {
+      var yer = { IC: [366, 338], C: [340, 256], I: [456, 300] }[k];
+      bolge(s, k, G[k], k, yer);
     });
-    // supragangliyonik düzey
-    var u = kesitKutu("Supragangliyonik düzey (ventrikül gövdeleri)", 340);
-    el("ellipse", { cx: cx, cy: cy, rx: rx - 6, ry: ry - 6, "class": "beyin" }, u);
-    el("line", { x1: 150, y1: 28, x2: 150, y2: 312, stroke: "#555" }, u);
-    [163, 137].forEach(function (x) { el("ellipse", { cx: x, cy: 172, rx: 8, ry: 42, "class": "yapi" }, u); });
-    var o2 = 0.62;
-    [["M4", -72, -22], ["M5", -22, 22], ["M6", 22, 72]].forEach(function (m) {
-      bolge(u, m[0], dilim(cx, cy, rx - 6, ry - 6, o2, m[1], m[2]), m[0], ortaElips(cx, cy, rx - 6, ry - 6, m[1], m[2], o2));
-    });
-    yonler(u, 20);
+    ayna = sag ? 300 : 0;
+    var u = kesitKutu("Supragangliyonik düzey (ventrikül gövdeleri)", "0 30 600 630", "dwi_supra.jpg", 600, 679, 24);
+    ["M4", "M5", "M6"].forEach(function (k) { bolge(u, k, U[k]); });
+    ayna = 0;
+    yonler(u, 40, 560, 60);
   }
 
   function cizPC() {
-    var a = kesitKutu("Talamus / oksipital düzey", 220);
-    el("ellipse", { cx: 150, cy: 110, rx: 120, ry: 95, "class": "beyin" }, a);
-    el("line", { x1: 150, y1: 18, x2: 150, y2: 202, stroke: "#555" }, a);
-    bolge(a, "TS", { elips: [174, 100, 17, 24] }, "TS");
-    bolge(a, "TR", { elips: [126, 100, 17, 24] }, "TR");
-    bolge(a, "OS", dilim(150, 110, 120, 95, 0.58, 50, 87), "OS", ortaElips(150, 110, 120, 95, 50, 87, 0.58));
-    bolge(a, "OR", dilim(150, 110, 120, 95, 0.58, 93, 130), "OR", ortaElips(150, 110, 120, 95, 93, 130, 0.58));
-    yonler(a, 18);
-    var b = kesitKutu("Mezensefalon düzeyi", 170);
-    el("ellipse", { cx: 150, cy: 85, rx: 115, ry: 75, "class": "beyin" }, b);
-    bolge(b, "MZ", { elips: [150, 80, 34, 26] }, "MZ ×2");
-    yonler(b, 18);
-    var c = kesitKutu("Pons / serebellum düzeyi", 200);
-    el("path", { d: "M60,70 Q150,10 240,70 Q262,150 200,185 Q150,198 100,185 Q38,150 60,70 Z", "class": "beyin" }, c);
-    bolge(c, "PO", { elips: [150, 66, 34, 26] }, "PO ×2");
-    bolge(c, "SS", { elips: [192, 138, 42, 36] }, "SS");
-    bolge(c, "SR", { elips: [108, 138, 42, 36] }, "SR");
-    yonler(c, 18);
+    ayna = 0;
+    var a = kesitKutu("Talamus / oksipital düzey", "0 250 600 392", "dwi_gang.jpg", 600, 676);
+    bolge(a, "TS", G.T, "TS");
+    bolge(a, "TR", karsit(G.T, 303), "TR");
+    bolge(a, "OS", G.O, "OS");
+    bolge(a, "OR", karsit(G.O, 303), "OR");
+    yonler(a, 40, 560, 280);
+    var b = kesitKutu("Mezensefalon düzeyi", "40 60 420 300", "dwi_mz.jpg", 500, 411);
+    bolge(b, "MZ", MZ, "MZ ×2");
+    yonler(b, 70, 430, 90);
+    var c = kesitKutu("Pons / serebellum düzeyi", "20 120 460 330", "dwi_pons.jpg", 500, 452);
+    bolge(c, "PO", PO, "PO ×2");
+    bolge(c, "SS", SB, "SS");
+    bolge(c, "SR", karsit(SB, 237), "SR");
+    yonler(c, 50, 450, 150);
   }
 
   function skor() {
