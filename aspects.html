@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>ASPECTS haritası</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<!--
+  İnme Vaka Seçici — ASPECTS / PC-ASPECTS dokunmatik haritası (Telegram mini uygulaması).
+  Hasta verisi YOK: bot yalnız bölge kodlarını ve tarafı adresin # kısmında gönderir (sunucuya gitmez),
+  seçim Telegram.WebApp.sendData ile bota döner. Şematik çizimdir; anatomik atlas değildir.
+  Adres parametreleri: #t=a|p &s=C,L (işaretli) &dg=M6 (değerlendirilemedi) &taraf=sol|sag &m=v|k
+-->
+<style>
+  :root {
+    --bg: var(--tg-theme-bg-color, #111);
+    --fg: var(--tg-theme-text-color, #eee);
+    --ipucu: var(--tg-theme-hint-color, #999);
+    --buton: var(--tg-theme-button-color, #2481cc);
+    --buton-yazi: var(--tg-theme-button-text-color, #fff);
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 15px -apple-system, system-ui, sans-serif; }
+  header { position: sticky; top: 0; z-index: 2; background: var(--bg); padding: 10px 12px 6px; }
+  h1 { font-size: 17px; margin: 0; display: flex; justify-content: space-between; align-items: baseline; }
+  #skor { font-size: 26px; font-weight: 700; }
+  #secili { color: var(--ipucu); font-size: 13px; min-height: 18px; margin-top: 2px; }
+  .taraf { display: flex; gap: 6px; margin-top: 8px; }
+  .taraf button { flex: 1; padding: 7px; border-radius: 8px; border: 1px solid var(--ipucu); background: none;
+                  color: var(--fg); font-size: 14px; }
+  .taraf button.aktif { background: var(--buton); color: var(--buton-yazi); border-color: var(--buton); }
+  .kesit { padding: 4px 8px 0; }
+  .kesit h2 { font-size: 13px; font-weight: 600; color: var(--ipucu); margin: 8px 4px 2px; }
+  svg { width: 100%; height: auto; display: block; touch-action: manipulation; }
+  .beyin { fill: #2b2b2b; stroke: #555; stroke-width: 1.5; }
+  .yapi { fill: #1a1a1a; stroke: #444; stroke-width: 1; }
+  .gri { fill: #3a3a3a; stroke: #4a4a4a; stroke-width: 1; }
+  .bolge { fill: #4b4b4b; stroke: #9a9a9a; stroke-width: 1.2; cursor: pointer; transition: fill .12s; }
+  .bolge.on { fill: rgba(225, 38, 38, .82); stroke: #ff8a8a; }
+  .bolge.dg { stroke-dasharray: 4 3; stroke: #e0b84a; }
+  .etiket { fill: #f2f2f2; font-size: 11px; font-weight: 700; text-anchor: middle; dominant-baseline: middle;
+            pointer-events: none; }
+  .yon { fill: var(--ipucu); font-size: 11px; text-anchor: middle; }
+  .not { color: var(--ipucu); font-size: 12px; padding: 6px 14px 90px; line-height: 1.45; }
+  #yedek { display: none; margin: 10px 12px; width: calc(100% - 24px); padding: 12px; border: 0; border-radius: 10px;
+           background: var(--buton); color: var(--buton-yazi); font-size: 16px; }
+  #sifirla { background: none; border: 0; color: var(--buton); font-size: 14px; padding: 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1><span id="baslik">ASPECTS</span><span id="skor">10</span></h1>
+  <div id="secili">Etkilenen bölgelere dokunun.</div>
+  <div class="taraf" id="tarafKutu">
+    <button data-t="sag">Sağ hemisfer</button>
+    <button data-t="sol">Sol hemisfer</button>
+  </div>
+</header>
+<div id="kesitler"></div>
+<button id="yedek">Tamam</button>
+<div class="not">
+  Radyolojik yön: hastanın solu görüntünün sağında. Şematik çizimdir. Kesikli sarı çerçeve: görüntüden
+  değerlendirilemeyen bölge. <button id="sifirla">Sıfırla</button>
+</div>
+<script>
+(function () {
+  "use strict";
+  var tg = window.Telegram && window.Telegram.WebApp;
+  var NS = "http://www.w3.org/2000/svg";
+  var p = {};
+  (location.hash || "").replace(/^#/, "").split("&").forEach(function (kv) {
+    var i = kv.indexOf("=");
+    if (i > 0) p[decodeURIComponent(kv.slice(0, i))] = decodeURIComponent(kv.slice(i + 1));
+  });
+  var TUR = p.t === "p" ? "p" : "a";
+  var MOD = p.m === "k" ? "k" : "v";
+  var taraf = p.taraf === "sag" ? "sag" : "sol";
+  var liste = function (s) { return (s || "").split(",").filter(Boolean); };
+  var secili = new Set(liste(p.s));
+  var dg = new Set(liste(p.dg));
+
+  var ASPECTS = ["C", "L", "IC", "I", "M1", "M2", "M3", "M4", "M5", "M6"];
+  var PC = { TS: 1, TR: 1, SS: 1, SR: 1, OS: 1, OR: 1, MZ: 2, PO: 2 };
+  var PC_AD = { TS: "Talamus sol", TR: "Talamus sağ", SS: "Serebellum sol", SR: "Serebellum sağ",
+                OS: "Oksipital sol", OR: "Oksipital sağ", MZ: "Mezensefalon", PO: "Pons" };
+  var gecerli = TUR === "a" ? ASPECTS : Object.keys(PC);
+  secili.forEach(function (k) { if (gecerli.indexOf(k) < 0) secili.delete(k); });
+
+  function el(ad, at, ebeveyn) {
+    var e = document.createElementNS(NS, ad);
+    for (var k in at) e.setAttribute(k, at[k]);
+    if (ebeveyn) ebeveyn.appendChild(e);
+    return e;
+  }
+  // ---------- geometri (görüntünün SAĞ yarısı = hastanın SOLU için tanımlı; sağ hemisfer seçilirse aynalanır)
+  function X(x) { return TUR === "a" && taraf === "sag" ? 300 - x : x; }
+  function nok(l) { return l.map(function (q) { return X(q[0]).toFixed(1) + "," + q[1].toFixed(1); }).join(" "); }
+  function dilim(cx, cy, rx, ry, oran, a1, a2) {           // elips halka dilimi (derece; -90 = ön)
+    var d = [], i, t, n = 14;
+    for (i = 0; i <= n; i++) { t = (a1 + (a2 - a1) * i / n) * Math.PI / 180; d.push([cx + rx * Math.cos(t), cy + ry * Math.sin(t)]); }
+    for (i = n; i >= 0; i--) { t = (a1 + (a2 - a1) * i / n) * Math.PI / 180; d.push([cx + rx * oran * Math.cos(t), cy + ry * oran * Math.sin(t)]); }
+    return d;
+  }
+  function merkez(l) {
+    var x = 0, y = 0;
+    l.forEach(function (q) { x += q[0]; y += q[1]; });
+    return [x / l.length, y / l.length];
+  }
+  function ortaElips(cx, cy, rx, ry, a1, a2, oran) {
+    var t = ((a1 + a2) / 2) * Math.PI / 180, r = (1 + oran) / 2;
+    return [cx + rx * r * Math.cos(t), cy + ry * r * Math.sin(t)];
+  }
+
+  var bolgeler = {};   // kod → [svg öğesi]
+  function bolge(svg, kod, sekil, etiket, etiketYer) {
+    var e;
+    if (sekil.elips) {
+      e = el("ellipse", { cx: X(sekil.elips[0]), cy: sekil.elips[1], rx: sekil.elips[2], ry: sekil.elips[3] }, svg);
+      etiketYer = etiketYer || [sekil.elips[0], sekil.elips[1]];
+    } else {
+      e = el("polygon", { points: nok(sekil) }, svg);
+      etiketYer = etiketYer || merkez(sekil);
+    }
+    e.setAttribute("class", "bolge");
+    e.dataset.kod = kod;
+    e.addEventListener("click", function () { degistir(kod); });
+    (bolgeler[kod] = bolgeler[kod] || []).push(e);
+    var t = el("text", { x: X(etiketYer[0]), y: etiketYer[1], "class": "etiket" }, svg);
+    t.textContent = etiket || kod;
+  }
+  function yonler(svg, y) {
+    el("text", { x: 22, y: y, "class": "yon" }, svg).textContent = "Sağ";
+    el("text", { x: 278, y: y, "class": "yon" }, svg).textContent = "Sol";
+  }
+
+  function kesitKutu(baslik, h, kutu) {
+    var d = document.createElement("div");
+    d.className = "kesit";
+    d.innerHTML = "<h2>" + baslik + "</h2>";
+    var svg = el("svg", { viewBox: kutu || ("0 0 300 " + h) });
+    d.appendChild(svg);
+    document.getElementById("kesitler").appendChild(d);
+    return svg;
+  }
+
+  function cizASPECTS() {
+    var cx = 150, cy = 170, rx = 118, ry = 150;
+    // gangliyonik düzey
+    var aynala = TUR === "a" && taraf === "sag";
+    var s = kesitKutu("Gangliyonik düzey — " + (aynala ? "sağ" : "sol") + " hemisfer büyütülmüş", 340,
+                      aynala ? "2 22 180 300" : "118 22 180 300");
+    el("ellipse", { cx: cx, cy: cy, rx: rx, ry: ry, "class": "beyin" }, s);
+    el("line", { x1: 150, y1: 22, x2: 150, y2: 318, stroke: "#555" }, s);
+    [155, 145].forEach(function (x) { el("ellipse", { cx: x, cy: 120, rx: 4, ry: 15, "class": "yapi" }, s); });   // ön boynuzlar
+    [165, 135].forEach(function (x) { el("ellipse", { cx: x, cy: 183, rx: 13, ry: 20, "class": "gri" }, s); });   // talamuslar
+    var karsi = function (l) { return l.map(function (q) { return [300 - q[0], q[1]]; }); };
+    var IC = [[178, 112], [190, 110], [194, 155], [190, 198], [180, 198], [183, 155]];
+    var L = [[194, 114], [208, 112], [216, 155], [211, 196], [197, 198], [199, 155]];
+    var I = [[216, 112], [224, 112], [230, 155], [226, 198], [218, 198], [222, 155]];
+    // karşı hemisfer (gri, yön için)
+    function griCiz(l) { el("polygon", { points: (aynala ? l : karsi(l)).map(function (q) { return q.join(","); }).join(" "), "class": "gri" }, s); }
+    [IC, L, I].forEach(griCiz);
+    el("ellipse", { cx: aynala ? 168 : 132, cy: 124, rx: 9, ry: 18, "class": "gri" }, s);
+    bolge(s, "C", { elips: [168, 124, 9, 18] });
+    bolge(s, "IC", IC, "IC", [186, 172]);
+    bolge(s, "L", L, "L", [205, 150]);
+    bolge(s, "I", I, "I", [224, 172]);
+    var o = 0.8;
+    [["M1", -72, -22], ["M2", -22, 22], ["M3", 22, 72]].forEach(function (m) {
+      bolge(s, m[0], dilim(cx, cy, rx, ry, o, m[1], m[2]), m[0], ortaElips(cx, cy, rx, ry, m[1], m[2], o));
+    });
+    // supragangliyonik düzey
+    var u = kesitKutu("Supragangliyonik düzey (ventrikül gövdeleri)", 340);
+    el("ellipse", { cx: cx, cy: cy, rx: rx - 6, ry: ry - 6, "class": "beyin" }, u);
+    el("line", { x1: 150, y1: 28, x2: 150, y2: 312, stroke: "#555" }, u);
+    [163, 137].forEach(function (x) { el("ellipse", { cx: x, cy: 172, rx: 8, ry: 42, "class": "yapi" }, u); });
+    var o2 = 0.62;
+    [["M4", -72, -22], ["M5", -22, 22], ["M6", 22, 72]].forEach(function (m) {
+      bolge(u, m[0], dilim(cx, cy, rx - 6, ry - 6, o2, m[1], m[2]), m[0], ortaElips(cx, cy, rx - 6, ry - 6, m[1], m[2], o2));
+    });
+    yonler(u, 20);
+  }
+
+  function cizPC() {
+    var a = kesitKutu("Talamus / oksipital düzey", 220);
+    el("ellipse", { cx: 150, cy: 110, rx: 120, ry: 95, "class": "beyin" }, a);
+    el("line", { x1: 150, y1: 18, x2: 150, y2: 202, stroke: "#555" }, a);
+    bolge(a, "TS", { elips: [174, 100, 17, 24] }, "TS");
+    bolge(a, "TR", { elips: [126, 100, 17, 24] }, "TR");
+    bolge(a, "OS", dilim(150, 110, 120, 95, 0.58, 50, 87), "OS", ortaElips(150, 110, 120, 95, 50, 87, 0.58));
+    bolge(a, "OR", dilim(150, 110, 120, 95, 0.58, 93, 130), "OR", ortaElips(150, 110, 120, 95, 93, 130, 0.58));
+    yonler(a, 18);
+    var b = kesitKutu("Mezensefalon düzeyi", 170);
+    el("ellipse", { cx: 150, cy: 85, rx: 115, ry: 75, "class": "beyin" }, b);
+    bolge(b, "MZ", { elips: [150, 80, 34, 26] }, "MZ ×2");
+    yonler(b, 18);
+    var c = kesitKutu("Pons / serebellum düzeyi", 200);
+    el("path", { d: "M60,70 Q150,10 240,70 Q262,150 200,185 Q150,198 100,185 Q38,150 60,70 Z", "class": "beyin" }, c);
+    bolge(c, "PO", { elips: [150, 66, 34, 26] }, "PO ×2");
+    bolge(c, "SS", { elips: [192, 138, 42, 36] }, "SS");
+    bolge(c, "SR", { elips: [108, 138, 42, 36] }, "SR");
+    yonler(c, 18);
+  }
+
+  function skor() {
+    if (TUR === "a") return 10 - secili.size;
+    var s = 10;
+    secili.forEach(function (k) { s -= PC[k] || 0; });
+    return s;
+  }
+  function yenile() {
+    Object.keys(bolgeler).forEach(function (k) {
+      bolgeler[k].forEach(function (e) {
+        e.classList.toggle("on", secili.has(k));
+        e.classList.toggle("dg", dg.has(k));
+      });
+    });
+    var s = skor();
+    document.getElementById("skor").textContent = s;
+    var adlar = Array.from(secili).sort().map(function (k) { return TUR === "p" ? PC_AD[k] : k; });
+    document.getElementById("secili").textContent = adlar.length ? "İşaretli: " + adlar.join(", ") : "Etkilenen bölgelere dokunun.";
+    var metin = "Tamam · " + (TUR === "a" ? "ASPECTS " : "PC-ASPECTS ") + s;
+    if (tg && tg.MainButton) tg.MainButton.setText(metin);
+    document.getElementById("yedek").textContent = metin;
+  }
+  function degistir(kod) {
+    if (secili.has(kod)) secili.delete(kod); else secili.add(kod);
+    if (tg && tg.HapticFeedback) tg.HapticFeedback.selectionChanged();
+    yenile();
+  }
+  function cizHepsi() {
+    document.getElementById("kesitler").innerHTML = "";
+    bolgeler = {};
+    if (TUR === "a") cizASPECTS(); else cizPC();
+    document.querySelectorAll("#tarafKutu button").forEach(function (b) { b.classList.toggle("aktif", b.dataset.t === taraf); });
+    yenile();
+  }
+  function gonder() {
+    var veri = JSON.stringify({ v: 1, t: TUR, m: MOD, b: Array.from(secili).sort(), taraf: TUR === "a" ? taraf : "" });
+    if (tg && tg.sendData && tg.initData !== undefined) tg.sendData(veri);
+    else alert("Telegram dışında açıldı. Gönderilecek veri:\n" + veri);
+  }
+
+  document.getElementById("baslik").textContent = TUR === "a" ? "ASPECTS (DWI)" : "PC-ASPECTS";
+  if (TUR === "p") document.getElementById("tarafKutu").style.display = "none";
+  document.querySelectorAll("#tarafKutu button").forEach(function (b) {
+    b.addEventListener("click", function () { taraf = b.dataset.t; cizHepsi(); });
+  });
+  document.getElementById("sifirla").addEventListener("click", function () { secili.clear(); yenile(); });
+  document.getElementById("yedek").addEventListener("click", gonder);
+  cizHepsi();
+  if (tg && tg.initData) {
+    tg.ready();
+    tg.expand();
+    tg.MainButton.onClick(gonder);
+    tg.MainButton.show();
+  } else {
+    document.getElementById("yedek").style.display = "block";
+  }
+})();
+</script>
+</body>
+</html>
