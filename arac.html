@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Araç formu</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{--bg:var(--tg-theme-bg-color,#fff);--tx:var(--tg-theme-text-color,#111);--hint:var(--tg-theme-hint-color,#8a8a8e);
+--sec:var(--tg-theme-secondary-bg-color,#f2f2f7);--btn:var(--tg-theme-button-color,#2481cc);--btx:var(--tg-theme-button-text-color,#fff);--bad:#d93025;--ok:#1a8f3c}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--sec);color:var(--tx);font:16px/1.35 -apple-system,system-ui,sans-serif;padding:12px 12px 96px}
+h1{font-size:18px;margin:4px 4px 12px}
+.row{background:var(--bg);border-radius:12px;margin-bottom:8px;overflow:hidden}
+.head{display:flex;justify-content:space-between;align-items:center;padding:14px;cursor:pointer;min-height:52px}
+.head .l{color:var(--hint);font-size:14px}.head .v{font-weight:600;font-size:17px}
+.head .v.empty{color:var(--hint);font-weight:400}
+.body{display:none;padding:0 14px 14px}
+.row.open .body{display:block}.row.open .head{padding-bottom:6px}
+input[type=text],textarea{width:100%;font:inherit;font-size:22px;padding:10px 12px;border:2px solid var(--btn);border-radius:10px;background:var(--bg);color:var(--tx);outline:none}
+textarea{font-size:17px;min-height:96px;resize:none}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chip{padding:11px 16px;border-radius:20px;background:var(--sec);font-size:16px;cursor:pointer}
+.chip.on{background:var(--btn);color:var(--btx)}
+.msg{font-size:13px;margin-top:6px;min-height:16px;color:var(--hint)}.msg.bad{color:var(--bad)}.msg.ok{color:var(--ok)}
+.calc{padding:12px 14px;color:var(--hint);font-size:14px}
+.calc b{color:var(--tx)}
+.auto{padding:12px 14px;color:var(--hint);font-size:14px}
+#kaydet{position:fixed;left:12px;right:12px;bottom:12px;padding:15px;border:0;border-radius:12px;background:var(--btn);color:var(--btx);font-size:17px;font-weight:600}
+#kaydet:disabled{opacity:.5}
+#tgdisi{display:none;margin:8px 4px;color:var(--bad);font-size:13px}
+</style>
+</head>
+<body>
+<h1 id="baslik">Araç formu</h1>
+<div id="kutular"></div>
+<div id="tgdisi">Bu sayfa Telegram dışında açıldı: form görünür ama kayıt gönderilemez. Botun alt klavyesindeki düğmeyi kullan.</div>
+<button id="kaydet">Kaydet</button>
+
+<script>
+"use strict";
+var tg = window.Telegram && Telegram.WebApp;
+if (tg) { tg.ready(); tg.expand(); }
+
+// Parametreler adresin # kısmında: m=yakit|periyodik|gider, a=honda|tesla, sk=son km, ist=istasyonlar (virgüllü).
+// # sonrası GitHub sunucusuna gitmez; sayfa hiçbir dış isteğe veri göndermez (tek çıkış: Telegram sendData).
+var P = {};
+location.hash.replace(/^#/, "").split("&").forEach(function (kv) {
+  if (!kv) return;
+  var i = kv.indexOf("="), k = i < 0 ? kv : kv.slice(0, i), v = i < 0 ? "" : kv.slice(i + 1);
+  try { P[k] = decodeURIComponent(v); } catch (e) { P[k] = v; }
+});
+var MOD = ["yakit", "periyodik", "gider"].indexOf(P.m) >= 0 ? P.m : "yakit";
+var ARAC = P.a === "tesla" ? "tesla" : "honda";
+var SONKM = parseInt(P.sk, 10) || 0;
+var IST = (P.ist ? P.ist.split(",") : []).filter(Boolean).slice(0, 5);
+if (IST.indexOf("Diğer") < 0) IST.push("Diğer");
+
+var D = {};            // girilen değerler
+var ALANLAR = [];      // {id,etiket,tip,...}
+var BASLIK = {yakit: "⛽ Yakıt kaydı", periyodik: "🔧 Periyodik bakım", gider: "🧾 Diğer gider"};
+var AD = {honda: "Honda", tesla: "Tesla"};
+
+function sayi(s) {
+  if (s == null) return NaN;
+  s = String(s).trim().replace(/\s/g, "");
+  if (/,/.test(s) && /\./.test(s)) s = s.replace(/\./g, "").replace(",", ".");  // 1.234,5
+  else s = s.replace(",", ".");
+  return /^\d+(\.\d+)?$/.test(s) ? parseFloat(s) : NaN;
+}
+function fmt(n, d) { return n.toLocaleString("tr-TR", {maximumFractionDigits: d == null ? 0 : d}); }
+function el(t, c, h) { var e = document.createElement(t); if (c) e.className = c; if (h != null) e.innerHTML = h; return e; }
+
+if (MOD === "yakit") {
+  ALANLAR = [
+    {id: "km", etiket: "Araç km", tip: "sayi", mod: "numeric", birim: " km"},
+    {id: "lt", etiket: "Litre", tip: "sayi", mod: "decimal", birim: " L"},
+    {id: "tl", etiket: "Toplam tutar", tip: "sayi", mod: "decimal", birim: " TL"},
+    {id: "ist", etiket: "İstasyon", tip: "cip", secenek: IST},
+    {id: "td", etiket: "Depo tam doldu mu?", tip: "evethayir"}
+  ];
+} else if (MOD === "periyodik") {
+  ALANLAR = [
+    {id: "km", etiket: "Araç km", tip: "sayi", mod: "numeric", birim: " km"},
+    {id: "tl", etiket: "Toplam maliyet", tip: "sayi", mod: "decimal", birim: " TL"},
+    {id: "not", etiket: "Değişen parçalar (not)", tip: "metin", ipucu: "ör. motor yağı, yağ filtresi, hava filtresi"}
+  ];
+} else {
+  ALANLAR = [
+    {id: "tl", etiket: "Toplam maliyet", tip: "sayi", mod: "decimal", birim: " TL"},
+    {id: "not", etiket: "Not", tip: "metin", ipucu: "ör. silecek, yıkama, otopark"}
+  ];
+}
+
+var kutuEl = {};
+function dogrula(a, ham) {   // → [hataMetni|null, uyariMetni|null]
+  if (a.tip === "sayi") {
+    var n = sayi(ham);
+    if (isNaN(n) || n <= 0) return ["Sayı gir", null];
+    if (a.id === "km") {
+      if (SONKM && MOD === "yakit" && n < SONKM) return [null, "Son kayıt " + fmt(SONKM) + " km; bu ondan küçük"];
+      if (SONKM && n - SONKM > 3000) return [null, "Son kayıttan " + fmt(n - SONKM) + " km fazla — doğru mu?"];
+      if (n > 2000000) return ["Çok büyük", null];
+    }
+    if (a.id === "lt" && n > 57) return [null, "Depo 57 L; bu fazla görünüyor"];
+    if (a.id === "tl" && n > 100000) return [null, "Tutar çok büyük görünüyor"];
+  }
+  if (a.id === "not" && MOD === "gider" && !String(ham).trim()) return ["Not boş olamaz", null];
+  return [null, null];
+}
+function ozet(a) {
+  var v = D[a.id];
+  if (v === undefined || v === "") return null;
+  if (a.tip === "evethayir") return v ? "Evet" : "Hayır";
+  if (a.tip === "sayi") return v + (a.birim || "");
+  return String(v).length > 28 ? String(v).slice(0, 27) + "…" : String(v);
+}
+function tazele() {
+  ALANLAR.forEach(function (a) {
+    var k = kutuEl[a.id], v = ozet(a);
+    k.v.textContent = v || "dokun";
+    k.v.className = "v" + (v ? "" : " empty");
+  });
+  var c = document.getElementById("calc");
+  if (c && MOD === "yakit") {
+    var lt = sayi(D.lt), tl = sayi(D.tl);
+    c.innerHTML = (lt > 0 && tl > 0) ? "Litre fiyatı: <b>" + fmt(tl / lt, 2) + " TL/L</b>" : "Litre fiyatı: litre ve tutarı girince hesaplanır";
+  }
+  var a1 = document.getElementById("auto");
+  if (a1 && MOD === "gider") {
+    a1.innerHTML = "Araç km ve tarih kayıt anında <b>otomatik</b> alınır (son yakıt/şarj kaydı).";
+  }
+}
+function ac(id) {
+  ALANLAR.forEach(function (a) { kutuEl[a.id].row.classList.toggle("open", a.id === id && !kutuEl[a.id].row.classList.contains("open")); });
+  var k = kutuEl[id];
+  if (k.row.classList.contains("open") && k.input) setTimeout(function () { k.input.focus(); }, 60);
+}
+function sonraki(id) {
+  var i = ALANLAR.findIndex(function (a) { return a.id === id; });
+  for (var j = i + 1; j < ALANLAR.length; j++) {
+    var a = ALANLAR[j];
+    if (D[a.id] === undefined || D[a.id] === "") { ac(a.id); return; }
+  }
+  ALANLAR.forEach(function (a) { kutuEl[a.id].row.classList.remove("open"); });
+  if (document.activeElement) document.activeElement.blur();
+}
+function yap() {
+  document.getElementById("baslik").textContent = BASLIK[MOD] + " · " + AD[ARAC] + (SONKM && MOD === "yakit" ? " (son " + fmt(SONKM) + " km)" : "");
+  var root = document.getElementById("kutular");
+  ALANLAR.forEach(function (a) {
+    var row = el("div", "row"), head = el("div", "head", '<span class="l"></span><span class="v empty">dokun</span>');
+    head.firstChild.textContent = a.etiket;
+    var body = el("div", "body"), k = {row: row, v: head.lastChild}, msg = el("div", "msg");
+    if (a.tip === "sayi" || a.tip === "metin") {
+      var inp = a.tip === "metin" ? el("textarea") : el("input");
+      if (a.tip === "sayi") { inp.type = "text"; inp.setAttribute("inputmode", a.mod); inp.setAttribute("autocomplete", "off"); }
+      if (a.ipucu) inp.placeholder = a.ipucu;
+      inp.addEventListener("input", function () {
+        var h = dogrula(a, inp.value);
+        D[a.id] = inp.value.trim() === "" ? undefined : (a.tip === "sayi" && !h[0] ? String(sayi(inp.value)) : inp.value.trim());
+        if (h[0] && inp.value.trim() !== "") { D[a.id] = undefined; }
+        msg.textContent = h[0] || h[1] || ""; msg.className = "msg" + (h[0] ? " bad" : h[1] ? " bad" : "");
+        tazele();
+      });
+      if (a.tip === "sayi") inp.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); sonraki(a.id); } });
+      body.appendChild(inp); k.input = inp;
+    } else if (a.tip === "cip" || a.tip === "evethayir") {
+      var cips = el("div", "chips");
+      var sec = a.tip === "cip" ? a.secenek : ["Evet", "Hayır"];
+      sec.forEach(function (s) {
+        var c = el("div", "chip"); c.textContent = s;
+        c.addEventListener("click", function () {
+          Array.prototype.forEach.call(cips.children, function (x) { x.classList.remove("on"); });
+          c.classList.add("on");
+          D[a.id] = a.tip === "evethayir" ? (s === "Evet") : s;
+          tazele(); sonraki(a.id);
+        });
+        cips.appendChild(c);
+      });
+      body.appendChild(cips);
+    }
+    body.appendChild(msg);
+    row.appendChild(head); row.appendChild(body); root.appendChild(row);
+    head.addEventListener("click", function () { ac(a.id); });
+    kutuEl[a.id] = k;
+  });
+  if (MOD === "yakit") { var c = el("div", "calc"); c.id = "calc"; root.appendChild(c); }
+  if (MOD === "gider") { var u = el("div", "auto"); u.id = "auto"; root.appendChild(u); }
+  if (MOD === "periyodik") {
+    var u2 = el("div", "auto", "Tarih otomatik alınır. Değişen parçalar yalnız not olarak saklanır.");
+    root.appendChild(u2);
+  }
+  tazele();
+  ac(ALANLAR[0].id);
+}
+
+function gonder() {
+  var eksik = ALANLAR.filter(function (a) {
+    if (a.id === "not" && MOD === "periyodik") return false;   // değişen parçalar isteğe bağlı
+    return D[a.id] === undefined || D[a.id] === "";
+  });
+  if (eksik.length) {
+    ac(eksik[0].id);
+    kutuEl[eksik[0].id].row.querySelector(".msg").textContent = "Bu alanı doldur";
+    kutuEl[eksik[0].id].row.querySelector(".msg").className = "msg bad";
+    return;
+  }
+  var out = {v: 1, t: MOD, a: ARAC};
+  ALANLAR.forEach(function (a) { if (D[a.id] !== undefined) out[a.id] = D[a.id]; });
+  var s = JSON.stringify(out);
+  if (tg && tg.initData !== undefined && tg.sendData) {
+    document.getElementById("kaydet").disabled = true;
+    tg.sendData(s);                       // form kapanır, bot web_app_data olarak alır
+  } else {
+    document.getElementById("tgdisi").style.display = "block";
+    document.getElementById("tgdisi").textContent = "Telegram dışı önizleme — gönderilecek veri: " + s;
+  }
+}
+document.getElementById("kaydet").addEventListener("click", gonder);
+yap();
+</script>
+</body>
+</html>
